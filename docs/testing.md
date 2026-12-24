@@ -51,7 +51,10 @@ und dem Titel bzw. der Folge, die du getestet hast.
 5. Mit Bluetooth-Kopfhörern: Play/Pause- und Weiter-Taste am Kopfhörer.
 6. Benachrichtigung herunterziehen. → Die Steuerung ist auch dort.
 7. Andere App öffnen (z. B. WhatsApp) und 5 Minuten warten. → Musik läuft noch.
-8. Pausieren und die App wegwischen. → Die Benachrichtigung verschwindet.
+8. Bei laufender Musik den Kopfhörer ausstecken bzw. Bluetooth trennen. → Die Musik
+   **pausiert** und läuft nicht über den Lautsprecher weiter.
+9. Bei gesperrtem Bildschirm pausieren, 10 Minuten warten, wieder abspielen. → Läuft weiter.
+10. Pausieren und die App wegwischen. → Die Benachrichtigung verschwindet.
 
 ## 4. Updates
 
@@ -67,7 +70,7 @@ und dem Titel bzw. der Folge, die du getestet hast.
 ## 5. Sonstiges
 
 - Flugmodus an, App öffnen. → Hinweis „Keine Verbindung zu zer0space“ mit
-  **Erneut versuchen**. Flugmodus aus, antippen. → Seite lädt.
+  **Erneut versuchen**. Flugmodus aus. → Seite lädt nach ein paar Sekunden von selbst.
 - Handy drehen, während ein Video läuft. → Kein Neustart, das Video läuft weiter.
 - Zurück-Taste auf dem Dashboard. → Die App geht in den Hintergrund und schliesst sich nicht.
 

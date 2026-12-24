@@ -5,9 +5,13 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
+import android.os.Parcel
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -54,6 +58,21 @@ class MainActivity : ComponentActivity() {
     private val mediaRules = MediaRules()
     private lateinit var bridge: Bridge
 
+    private val actionSink: (String, Double?) -> Unit = { action, seekTime ->
+        val data = JSONObject().put("action", action)
+        if (seekTime != null) data.put("seekTime", seekTime)
+        bridge.emit("media.action", data)
+    }
+
+    /** Back online while the "no connection" page shows: load again by itself. */
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                runOnUiThread { if (!isDestroyed && offline.visibility == View.VISIBLE) retry() }
+            }
+        }
+    }
+
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -74,11 +93,8 @@ class MainActivity : ComponentActivity() {
         configureWebView()
         installBridge()
 
-        MediaHub.actionSink = { action, seekTime ->
-            val data = JSONObject().put("action", action)
-            if (seekTime != null) data.put("seekTime", seekTime)
-            bridge.emit("media.action", data)
-        }
+        MediaHub.actionSink = actionSink
+        watchNetwork()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -92,7 +108,8 @@ class MainActivity : ComponentActivity() {
         })
 
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
-            webView.loadUrl(AppConfig.startUrl)
+            val last = savedInstanceState?.getString(STATE_URL)
+            webView.loadUrl(if (AppConfig.isAppUrl(last)) last!! else AppConfig.startUrl)
         }
     }
 
@@ -159,11 +176,21 @@ class MainActivity : ComponentActivity() {
         })
         addView(Button(context).apply {
             text = getString(R.string.retry)
-            setOnClickListener {
-                offline.visibility = View.GONE
-                webView.reload()
-            }
+            setOnClickListener { retry() }
         })
+    }
+
+    private fun retry() {
+        offline.visibility = View.GONE
+        webView.reload()
+    }
+
+    private fun watchNetwork() {
+        try {
+            getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
+        } catch (_: RuntimeException) {
+            // Too many callbacks registered on this phone; the button still works.
+        }
     }
 
     // --- WebView --------------------------------------------------------------
@@ -197,7 +224,9 @@ class MainActivity : ComponentActivity() {
                 if (!request.isForMainFrame) return false
                 val url = request.url.toString()
                 if (AppConfig.isAppUrl(url)) return false
-                if (request.url.scheme == "https" || request.url.scheme == "http") openExternal(request.url)
+                // Without a tap it is a script in a player iframe, not the user.
+                val web = request.url.scheme == "https" || request.url.scheme == "http"
+                if (web && request.hasGesture()) openExternal(request.url)
                 return true
             }
 
@@ -257,6 +286,10 @@ class MainActivity : ComponentActivity() {
                 applyInsets()
             }
 
+            // Without this WebView paints a grey play symbol over a loading video.
+            override fun getDefaultVideoPoster(): Bitmap =
+                Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+
             // No popups: ad scripts in player iframes love them.
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?) = false
 
@@ -314,15 +347,36 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        webView.saveState(outState)
+        // The history grows with every page and Android kills an app whose saved
+        // state passes about 1 MB. Past a safe size, keep just the address.
+        val history = Bundle()
+        webView.saveState(history)
+        val parcel = Parcel.obtain()
+        val size = try {
+            parcel.writeBundle(history)
+            parcel.dataSize()
+        } finally {
+            parcel.recycle()
+        }
+        if (size < MAX_STATE) outState.putAll(history)
+        outState.putString(STATE_URL, webView.url)
     }
 
     // The WebView is deliberately NOT paused in onPause/onStop: pausing it
     // would stop the music the moment the screen turns off.
 
     override fun onDestroy() {
-        MediaHub.actionSink = null
-        if (isFinishing) MediaHub.clear(applicationContext)
+        try {
+            getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
+        } catch (_: IllegalArgumentException) {
+            // It was never registered.
+        }
+        // The music dies with this WebView, also when the activity is only being
+        // recreated. A newer activity may have taken over already, though.
+        if (MediaHub.actionSink === actionSink) {
+            MediaHub.actionSink = null
+            MediaHub.clear(applicationContext)
+        }
         scope.cancel()
         root.removeView(webView)
         webView.destroy()
@@ -334,4 +388,9 @@ class MainActivity : ComponentActivity() {
     private fun match() = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val STATE_URL = "zs.url"
+        const val MAX_STATE = 200_000
+    }
 }

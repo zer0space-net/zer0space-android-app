@@ -135,17 +135,27 @@
   var handlers = {};
   var media = { title: '', artist: '', album: '', artwork: '', state: 'none', duration: 0, position: 0, rate: 1 };
   var lastSent = '';
+  var lastPosition = 0;
+  var lastAt = 0;
 
+  /* The system extrapolates the position from the playback rate, so a position
+     that moved as expected is no news. The page reports one every second;
+     forwarding each would rebuild the notification every second, all night. */
   function send() {
     var actions = Object.keys(handlers).filter(function (k) { return typeof handlers[k] === 'function'; });
     var payload = {
       title: media.title, artist: media.artist, album: media.album, artwork: media.artwork,
-      state: media.state, duration: media.duration, position: media.position, rate: media.rate,
+      state: media.state, duration: media.duration, rate: media.rate,
       actions: actions
     };
     var json = JSON.stringify(payload);
-    if (json === lastSent) return;
+    var now = Date.now();
+    var expected = lastPosition + (media.state === 'playing' ? (now - lastAt) / 1000 * media.rate : 0);
+    if (json === lastSent && Math.abs(media.position - expected) < 2) return;
     lastSent = json;
+    lastPosition = media.position;
+    lastAt = now;
+    payload.position = media.position;
     notify('media.update', payload);
   }
 

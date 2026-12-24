@@ -20,7 +20,8 @@ only origin with privileges.
 - `Bridge.onPostMessage` re-checks the origin string and accepts main-frame
   messages only.
 - The top-level WebView never leaves the origin: any other http(s) navigation
-  opens in the real browser, any other scheme (`intent:`, `market:`) is
+  opens in the real browser if the user tapped (a script alone cannot send the
+  phone to an ad page), any other scheme (`intent:`, `market:`) is
   dropped. Iframes may navigate freely; they hold no privileges.
 - Popups are refused (`onCreateWindow` returns false), file and content access
   are off, mixed content is blocked, permission prompts are denied.
@@ -74,11 +75,13 @@ resolve and nothing on them is ever shown or downloaded.
 
 `Updater` only installs when:
 
-1. the URL starts with this repo's release-download prefix (compiled in, not
-   taken from the server);
+1. the URL is this repo's release-download prefix (compiled in, not taken from
+   the server) followed by exactly `vX.Y.Z/<name>.apk`, so no encoded `..` can
+   lead into another repository;
 2. the release is newer than the installed version (no downgrades) and the
    APK's own versionCode equals the one announced;
-3. the file's SHA-256 matches the release's published digest;
+3. the file's SHA-256 matches the release's published digest (a release
+   without one is refused);
 4. the APK has this app's package name **and** the same signing certificate as
    the installed app.
 
@@ -97,6 +100,10 @@ installs can no longer be updated in place (see release.md).
   backup or a new phone.
 - User-installed CAs are not trusted (network security config), so a
   configuration profile on the device cannot intercept the session.
+- `taskAffinity=""`: another app cannot place its own login screen inside this
+  app's task (StrandHogg, relevant on Android 8 and 9).
+- The session cookie leaves the WebView for one purpose, loading zer0space's own
+  cover art for the lock screen: exact origin only, redirects not followed.
 - WebView remote debugging is on in debug builds only.
 
 ## Known, accepted limits

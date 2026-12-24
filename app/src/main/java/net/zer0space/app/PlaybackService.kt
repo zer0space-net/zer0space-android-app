@@ -1,20 +1,28 @@
 package net.zer0space.app
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 
 /**
  * Keeps music going with the screen off and puts its controls on the lock
@@ -27,7 +35,7 @@ import androidx.core.app.ServiceCompat
  */
 class PlaybackService : Service() {
 
-    private lateinit var session: MediaSessionCompat
+    private val session: MediaSessionCompat get() = sharedSession(this)
     private var foreground = false
     private val handler = Handler(Looper.getMainLooper())
     private val demote = Runnable {
@@ -38,22 +46,36 @@ class PlaybackService : Service() {
         }
     }
 
+    // While the next track loads nothing is audible, so Android's own audio wake
+    // lock is gone; with the screen off the CPU and Wi-Fi would doze off right
+    // there and the queue would stop after one song.
+    private lateinit var wakeLock: PowerManager.WakeLock
+    private lateinit var wifiLock: WifiManager.WifiLock
+    private val releaseLocks = Runnable { holdLocks(false) }
+
+    // Headphones unplugged or Bluetooth gone: pause, do not blare from the speaker.
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && MediaHub.isPlaying) send("pause")
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
-        session = MediaSessionCompat(this, "zer0space").apply {
-            setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() = send("play")
-                override fun onPause() = send("pause")
-                override fun onStop() = send("pause")
-                override fun onSkipToNext() = send("nexttrack")
-                override fun onSkipToPrevious() = send("previoustrack")
-                override fun onFastForward() = send("seekforward")
-                override fun onRewind() = send("seekbackward")
-                override fun onSeekTo(pos: Long) = send("seekto", pos / 1000.0)
-            })
-            setSessionActivity(openAppIntent())
-            isActive = true
-        }
+        instance = this
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "zer0space:playback")
+            .apply { setReferenceCounted(false) }
+        @Suppress("DEPRECATION")
+        wifiLock = applicationContext.getSystemService(WifiManager::class.java)
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "zer0space:playback")
+            .apply { setReferenceCounted(false) }
+        ContextCompat.registerReceiver(
+            this,
+            noisy,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -80,17 +102,28 @@ class PlaybackService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun send(action: String, seekTime: Double? = null) {
-        MediaHub.actionSink?.invoke(action, seekTime)
+    @SuppressLint("WakelockTimeout") // released on pause, stop and destroy
+    private fun holdLocks(hold: Boolean) {
+        if (hold) {
+            if (!wakeLock.isHeld) wakeLock.acquire()
+            if (!wifiLock.isHeld) wifiLock.acquire()
+        } else {
+            if (wakeLock.isHeld) wakeLock.release()
+            if (wifiLock.isHeld) wifiLock.release()
+        }
     }
 
-    private fun sync() {
+    /** Mirror [MediaHub.state] to the system. Main thread. */
+    fun sync() {
         val s = MediaHub.state
         if (s.playback == "none") {
             stopEverything()
             return
         }
         val playing = s.playback == "playing"
+        handler.removeCallbacks(releaseLocks)
+        // "paused" also shows up for a moment between two tracks; see demote.
+        if (playing) holdLocks(true) else handler.postDelayed(releaseLocks, UNLOCK_AFTER_MS)
 
         val meta = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, s.title)
@@ -164,7 +197,7 @@ class PlaybackService : Service() {
             .setContentText(s.artist)
             .setSubText(s.album)
             .setLargeIcon(MediaHub.artwork)
-            .setContentIntent(openAppIntent())
+            .setContentIntent(openAppIntent(this))
             .setDeleteIntent(serviceIntent(ACTION_PAUSE, 5))
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
@@ -201,25 +234,23 @@ class PlaybackService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-    private fun openAppIntent(): PendingIntent =
-        PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-
     private fun stopEverything() {
         handler.removeCallbacks(demote)
-        session.isActive = false
+        handler.removeCallbacks(releaseLocks)
+        holdLocks(false)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         foreground = false
-        NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
+        dismiss(this)
         stopSelf()
     }
 
     override fun onDestroy() {
-        session.release()
+        if (instance === this) instance = null
+        handler.removeCallbacksAndMessages(null)
+        holdLocks(false)
+        unregisterReceiver(noisy)
+        // The session stays: Android ends this service some time after a pause,
+        // and the play button has to keep working then (see [sharedSession]).
         super.onDestroy()
     }
 
@@ -230,14 +261,64 @@ class PlaybackService : Service() {
     }
 
     companion object {
+        /** The running service, if any. Main thread. */
+        @Volatile
+        var instance: PlaybackService? = null
+            private set
+        private const val UNLOCK_AFTER_MS = 30_000L
         const val CHANNEL_ID = "playback"
         const val NOTIFICATION_ID = 42
-        private const val DEMOTE_AFTER_MS = 5 * 60 * 1000L
+        private const val DEMOTE_AFTER_MS = 30 * 60 * 1000L
         const val ACTION_SYNC = "net.zer0space.app.SYNC"
         const val EXTRA_FOREGROUND = "fg"
         const val ACTION_PLAY = "net.zer0space.app.PLAY"
         const val ACTION_PAUSE = "net.zer0space.app.PAUSE"
         const val ACTION_NEXT = "net.zer0space.app.NEXT"
         const val ACTION_PREV = "net.zer0space.app.PREV"
+
+        private var shared: MediaSessionCompat? = null
+
+        /**
+         * One media session for as long as something is loaded, owned by the
+         * process rather than by the service. Android stops a paused service in
+         * the background; a session released with it would leave dead buttons on
+         * the headset and the lock screen while the page still has its song.
+         */
+        private fun sharedSession(context: Context): MediaSessionCompat = shared ?: run {
+            val app = context.applicationContext
+            MediaSessionCompat(app, "zer0space").apply {
+                setCallback(object : MediaSessionCompat.Callback() {
+                    override fun onPlay() = send("play")
+                    override fun onPause() = send("pause")
+                    override fun onStop() = send("pause")
+                    override fun onSkipToNext() = send("nexttrack")
+                    override fun onSkipToPrevious() = send("previoustrack")
+                    override fun onFastForward() = send("seekforward")
+                    override fun onRewind() = send("seekbackward")
+                    override fun onSeekTo(pos: Long) = send("seekto", pos / 1000.0)
+                })
+                setSessionActivity(openAppIntent(app))
+                isActive = true
+            }.also { shared = it }
+        }
+
+        /** Nothing is loaded any more: take session and notification down. */
+        fun dismiss(context: Context) {
+            shared?.release()
+            shared = null
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+        }
+
+        private fun send(action: String, seekTime: Double? = null) {
+            MediaHub.actionSink?.invoke(action, seekTime)
+        }
+
+        private fun openAppIntent(context: Context): PendingIntent =
+            PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
     }
 }

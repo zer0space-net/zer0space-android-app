@@ -4,11 +4,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.webkit.CookieManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.Request
 import org.json.JSONObject
 
@@ -23,6 +26,8 @@ import org.json.JSONObject
  * page's own handlers through [actionSink]. Audio itself keeps playing in the
  * WebView exactly as in the browser; the service only keeps the process alive
  * and the controls on the lock screen.
+ *
+ * Main thread only, except for the artwork download.
  */
 object MediaHub {
 
@@ -86,6 +91,17 @@ object MediaHub {
     }
 
     private fun poke(context: Context) {
+        // A running service is told directly. Going through startService() is
+        // refused by Android once the app is in the background, which left a
+        // stale notification behind.
+        PlaybackService.instance?.let {
+            it.sync()
+            return
+        }
+        if (state.playback == "none") {
+            PlaybackService.dismiss(context)
+            return
+        }
         val intent = Intent(context, PlaybackService::class.java).setAction(PlaybackService.ACTION_SYNC)
         try {
             if (isPlaying) {
@@ -105,8 +121,7 @@ object MediaHub {
         if (url.isEmpty()) return
         scope.launch {
             val bmp = try {
-                val req = Request.Builder().url(UrlGuard.check(url)).header("User-Agent", Http.userAgent).build()
-                Http.fetch.newCall(req).execute().use { resp ->
+                artworkCall(url).execute().use { resp ->
                     val body = resp.body
                     if (!resp.isSuccessful || body == null || body.contentLength() > 3_000_000) return@use null
                     val bytes = body.bytes()
@@ -120,10 +135,23 @@ object MediaHub {
             } catch (_: Exception) {
                 null
             }
-            if (artworkFor == url && bmp != null) {
-                artwork = bmp
-                if (state.playback != "none") poke(context)
+            withContext(Dispatchers.Main) {
+                if (artworkFor == url && bmp != null) {
+                    artwork = bmp
+                    if (state.playback != "none") poke(context)
+                }
             }
         }
+    }
+
+    /**
+     * Podcast covers are relayed by zer0space itself and need the session, which
+     * goes to that exact origin only: [Http.site] follows no redirects.
+     */
+    private fun artworkCall(url: String): Call {
+        val req = Request.Builder().header("User-Agent", Http.userAgent)
+        if (!AppConfig.isAppUrl(url)) return Http.fetch.newCall(req.url(UrlGuard.check(url)).build())
+        CookieManager.getInstance().getCookie(url)?.let { req.header("Cookie", it) }
+        return Http.site.newCall(req.url(url).build())
     }
 }

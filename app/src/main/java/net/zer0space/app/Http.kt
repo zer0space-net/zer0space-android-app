@@ -35,6 +35,14 @@ object Http {
         fetch.newBuilder().cookieJar(BridgeCookies).build()
     }
 
+    /** zer0space itself (cover art). Never follows a redirect with the session cookie. */
+    val site: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
     /**
      * Media segments and the in-app update download. No call timeout: a
      * long mp4 or a 10 MB APK on a slow line is legitimate; the read timeout

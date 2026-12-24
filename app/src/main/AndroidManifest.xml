@@ -29,11 +29,14 @@
         tools:targetApi="35">
 
         <!-- configChanges: a rotation must not recreate the activity, or a
-             fullscreen video and the page state would be thrown away. -->
+             fullscreen video and the page state would be thrown away.
+             taskAffinity="": no other app can slip its own screen into this
+             task (StrandHogg; Android 8 and 9 do not prevent it themselves). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:taskAffinity=""
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

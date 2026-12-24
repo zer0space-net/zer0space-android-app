@@ -60,6 +60,13 @@ class Bridge(
         val method = msg.optString("method")
         val params = msg.optJSONObject("params") ?: JSONObject()
 
+        // In order, on this (the main) thread: handed to the IO pool, a "paused"
+        // could overtake the "playing" sent after it and take the music down.
+        if (method == "media.update") {
+            MediaHub.update(activity.applicationContext, params)
+            return
+        }
+
         scope.launch {
             val reply = JSONObject().put("id", id)
             try {
@@ -122,11 +129,6 @@ class Bridge(
             p.optString("url"),
             p.optLong("timeoutMs", 25_000).coerceIn(3_000, 60_000),
         )
-
-        "media.update" -> {
-            MediaHub.update(activity.applicationContext, p)
-            null
-        }
 
         "app.info" -> JSONObject()
             .put("versionName", BuildConfig.VERSION_NAME)

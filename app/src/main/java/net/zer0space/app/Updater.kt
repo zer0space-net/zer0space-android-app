@@ -41,11 +41,16 @@ class Updater(private val activity: Activity, private val emit: (JSONObject) -> 
 
     suspend fun install(url: String, sha256: String, versionCode: Long): JSONObject {
         if (running) throw IOException("an update is already running")
-        if (!url.startsWith(BuildConfig.RELEASE_PREFIX) || !url.endsWith(".apk") || url.contains("..")) {
+        // The whole remainder is matched, not searched for "..": an encoded
+        // "%2e%2e" would otherwise climb out into somebody else's repository.
+        if (!url.startsWith(BuildConfig.RELEASE_PREFIX) ||
+            !url.removePrefix(BuildConfig.RELEASE_PREFIX).matches(RELEASE_ASSET)
+        ) {
             throw IOException("not an official release URL")
         }
         if (versionCode <= currentVersionCode()) throw IOException("not newer than the installed version")
         val expectedSha = sha256.lowercase().takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
+            ?: throw IOException("release has no checksum")
 
         if (!activity.packageManager.canRequestPackageInstalls()) {
             emit(JSONObject().put("state", "needs-permission"))
@@ -73,7 +78,7 @@ class Updater(private val activity: Activity, private val emit: (JSONObject) -> 
         }
     }
 
-    private fun download(url: String, expectedSha: String?): File {
+    private fun download(url: String, expectedSha: String): File {
         val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         val target = File(dir, "zer0space-update.apk")
@@ -105,7 +110,7 @@ class Updater(private val activity: Activity, private val emit: (JSONObject) -> 
                 }
             }
             val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            if (expectedSha != null && actual != expectedSha) {
+            if (actual != expectedSha) {
                 target.delete()
                 throw IOException("checksum mismatch")
             }
@@ -169,6 +174,7 @@ class Updater(private val activity: Activity, private val emit: (JSONObject) -> 
     }
 
     companion object {
+        private val RELEASE_ASSET = Regex("""v\d{1,3}\.\d{1,2}\.\d{1,2}/[A-Za-z0-9][A-Za-z0-9._-]*\.apk""")
         private const val MAX_APK = 200L * 1024 * 1024
     }
 }
